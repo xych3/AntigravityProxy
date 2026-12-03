@@ -1,0 +1,13 @@
+/logs/
+*.local.json
+.env
+.env.*
+*.log
+*.jsonl
+*.lock
+*.tmp
+*.pem
+*.key
+*.pfx
+*.p12
+Thumbs.db

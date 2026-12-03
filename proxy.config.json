@@ -1,0 +1,14 @@
+{
+  "AppExe": "%LOCALAPPDATA%/Programs/antigravity/Antigravity.exe",
+  "UpstreamHost": "127.0.0.1",
+  "UpstreamPort": 10808,
+  "ListenPort": 18089,
+  "ProbeUrl": "https://www.gstatic.com/generate_204",
+  "ExpectedHttpStatus": 204,
+  "ProbeTimeoutSeconds": 6,
+  "HeartbeatIntervalSeconds": 10,
+  "RetryIntervalSeconds": 5,
+  "StatisticsIntervalSeconds": 30,
+  "LogMaxBytes": 5242880,
+  "OutageLogMaxBytes": 1048576
+}
