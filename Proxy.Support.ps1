@@ -12,6 +12,86 @@ function Assert-AppInstallation([string]$AppExe) {
     }
 }
 
+function Get-InstalledAppProcess([string]$AppExe) {
+    $session = (Get-Process -Id $PID).SessionId
+    $paths = $AppExe, (Join-Path (Split-Path -Parent $AppExe) 'resources\bin\language_server.exe')
+    Get-Process -Name Antigravity,language_server -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session -and $_.Path -in $paths }
+}
+
+function Test-InstalledAppWindow([Diagnostics.Process[]]$Processes) {
+    foreach ($process in $Processes) {
+        try {
+            $process.Refresh()
+            if (-not $process.HasExited -and $process.MainWindowHandle -ne [IntPtr]::Zero) { return $true }
+        } catch {
+            if (-not $process.HasExited) { throw }
+        }
+    }
+    return $false
+}
+
+function Request-InstalledAppExit([string]$AppExe) {
+    $hasWindow = $false
+    foreach ($process in (Get-InstalledAppProcess $AppExe)) {
+        try {
+            if (-not $process.HasExited -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
+                $hasWindow = $true
+                $null = $process.CloseMainWindow()
+            }
+        } catch {
+            if (-not $process.HasExited) { throw }
+        }
+    }
+    return $hasWindow
+}
+
+function Wait-InstalledAppExit([string]$AppExe, [int]$TimeoutSeconds) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (-not (Get-InstalledAppProcess $AppExe)) { return $true }
+        if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { return $false }
+        Start-Sleep -Milliseconds 250
+    } while ($true)
+}
+
+function Stop-InstalledAppProcess([string]$AppExe, [hashtable]$ConfirmedStartTimes) {
+    $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $targets = @(Get-InstalledAppProcess $AppExe)
+    try {
+        if ($ConfirmedStartTimes -and (Test-InstalledAppWindow $targets)) {
+            throw 'An Antigravity window reopened. The background exit was canceled.'
+        }
+        foreach ($process in $targets) {
+            if ($process.HasExited) { continue }
+            try {
+                # Hold the original handle while verifying ownership and terminating it.
+                $null = $process.Handle
+                if ($ConfirmedStartTimes -and $ConfirmedStartTimes[$process.Id] -ne $process.StartTime) {
+                    throw 'The Antigravity process list changed. The background exit was canceled.'
+                }
+                $instance = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($process.Id)"
+                if ($process.HasExited) { continue }
+                $owner = Invoke-CimMethod -InputObject $instance -MethodName GetOwnerSid
+                if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $userSid -or $instance.ExecutablePath -ne $process.Path) {
+                    throw "Cannot verify ownership of Antigravity process $($process.Id)."
+                }
+            } catch {
+                if (-not $process.HasExited) { throw }
+            }
+        }
+        if ($ConfirmedStartTimes -and (Test-InstalledAppWindow @(Get-InstalledAppProcess $AppExe))) {
+            throw 'An Antigravity window reopened. The background exit was canceled.'
+        }
+        foreach ($process in $targets) {
+            try { if (-not $process.HasExited) { $process.Kill() } }
+            catch { if (-not $process.HasExited) { throw } }
+        }
+    } finally {
+        foreach ($process in $targets) { $process.Dispose() }
+    }
+}
+
 function Read-ProxyConfig([string]$Path) {
     try { $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $Path | ConvertFrom-Json }
     catch { throw "Cannot parse proxy configuration at '$Path'. Check the JSON syntax and encoding." }

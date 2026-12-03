@@ -23,13 +23,33 @@ Antigravity / language_server
 - 一个可用的本地 HTTP 代理。默认端口为 `10808`。如果代理端口同时支持 HTTP 和 SOCKS，启动器使用 HTTP 接口。其他工具也可以共用这一端口。
 - 当前防火墙配置允许本地应用规则。首次安装和规则修复时，Windows 会请求管理员授权。Antigravity 在启动器所属的账户下以普通权限运行。
 
-先启动上游代理，正常退出已打开的 Antigravity，再从仓库目录双击 [Start-AntigravityProxy.cmd](Start-AntigravityProxy.cmd)，或在 PowerShell 运行：
+先启动上游代理，再从仓库目录双击 [Start-AntigravityProxy.cmd](Start-AntigravityProxy.cmd)，或在 PowerShell 运行：
 
 ```powershell
 .\Start-AntigravityProxy.cmd
 ```
 
 保持窗口打开。`[FIREWALL]` 表示应用出站规则已通过检查，`[CONNECTED]` 表示上游端到端 HTTPS 探测成功，`[APP]` 表示应用进程已启动。正常退出 Antigravity 后，前台脚本随之停止。也可用 Ctrl+C 停止本地中转，此时仍打开的应用需要正常退出后再用脚本启动。
+
+### 关窗与后台进程
+
+双击启动时，如果已有 Antigravity 窗口，脚本会等你关闭它。关闭启动器打开的窗口时也会检查后台进程。只要匹配的进程已经正常结束，启动器就会继续启动或退出。若还有残留，前台会列出进程名和 PID。输入 `EXIT` 并回车，才允许结束这批进程。进程必须属于当前账户和 Windows 会话，并来自同一安装目录。确认时如果窗口已重新打开，或出现新的进程，脚本会取消该次清理。
+
+直接回车会保留后台进程。若在启动前取消，脚本会结束本次启动。若在应用关窗后取消，脚本会维持当前代理，直到进程自然退出或你按 Ctrl+C。
+
+命令行也可以让脚本在确认上游可用后向现有应用窗口发出正常关闭请求：
+
+```powershell
+.\Start-AntigravityProxy.cmd -RestartExisting
+```
+
+如果出现保存提示，请在应用里处理。应用有 20 秒完成退出。无主窗口的残留进程只等 2 秒。只有在应用卡死或仅剩后台进程，并确认没有要保存的工作时，才使用：
+
+```powershell
+.\Start-AntigravityProxy.cmd -ForceRestartExisting
+```
+
+此选项会先尝试正常退出，再结束当前账户、当前 Windows 会话、同一安装路径下仍在运行的 Antigravity 进程。已有启动器仍在运行时，先使用原窗口。
 
 ## 配置
 

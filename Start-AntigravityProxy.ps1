@@ -4,7 +4,9 @@ param(
     [string]$LogDirectory,
     [switch]$Check,
     [switch]$MonitorOnly,
-    [switch]$NoElevation
+    [switch]$NoElevation,
+    [switch]$RestartExisting,
+    [switch]$ForceRestartExisting
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,18 +22,86 @@ $probe = $null
 $app = $null
 $lock = $null
 $outage = $null
+$appOpenMessage = 'Antigravity is already running. Exit it from the app menu, or use -RestartExisting.'
+$restartRequested = $RestartExisting -or $ForceRestartExisting
+$canConfirmExit = -not [Console]::IsInputRedirected
 
 function Write-Event([string]$Kind, [string]$Message) {
     $line = '{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}' -f (Get-Date), $Kind, $Message
     $color = switch ($Kind) {
         { $_ -in 'CONNECTED','RECOVERED' } { 'Green' }
-        { $_ -in 'OUTAGE','RETRY','ERROR','WAIT' } { 'Yellow' }
+        { $_ -in 'OUTAGE','RETRY','ERROR','WAIT','WARN' } { 'Yellow' }
         'STATS' { 'Cyan' }
         default { 'Gray' }
     }
     Write-Host $line -ForegroundColor $color
     try { Add-BoundedRecord $logPath $line $config.LogMaxBytes }
     catch { Write-Warning "Cannot write run log: $($_.Exception.GetBaseException().Message)" }
+}
+
+function Wait-AppWindowsClosed([string]$AppExe) {
+    if (-not (Test-InstalledAppWindow @(Get-InstalledAppProcess $AppExe))) { return }
+    Write-Event 'WAIT' 'Close the Antigravity window. The launcher will then check for background processes.'
+    do { Start-Sleep -Milliseconds 500 }
+    while (Test-InstalledAppWindow @(Get-InstalledAppProcess $AppExe))
+}
+
+function Confirm-BackgroundAppExit([string]$AppExe) {
+    $remaining = @(Get-InstalledAppProcess $AppExe)
+    if (-not $remaining.Count) { return $true }
+    if (-not $canConfirmExit -or (Test-InstalledAppWindow $remaining)) { return $false }
+
+    $confirmed = @{}
+    $labels = foreach ($process in $remaining) {
+        try {
+            if ($process.HasExited) { continue }
+            $confirmed[$process.Id] = $process.StartTime
+            '{0} (PID {1})' -f $process.ProcessName, $process.Id
+        } catch {
+            if (-not $process.HasExited) { throw }
+        }
+    }
+    if (-not $confirmed.Count) { return (Wait-InstalledAppExit $AppExe 0) }
+
+    Write-Event 'WAIT' ('Background Antigravity processes: ' + ($labels -join ', '))
+    $answer = Read-Host 'Type EXIT to terminate these processes, or press Enter to keep them running'
+    if ($answer -ine 'EXIT') { return $false }
+    try {
+        Stop-InstalledAppProcess $AppExe -ConfirmedStartTimes $confirmed
+        return (Wait-InstalledAppExit $AppExe 5)
+    } catch {
+        Write-Event 'WARN' $_.Exception.GetBaseException().Message
+        return $false
+    }
+}
+
+function Prepare-AppLaunch([string]$AppExe) {
+    if (-not (Get-InstalledAppProcess $AppExe)) { return $true }
+    if (-not $restartRequested) {
+        if (-not $canConfirmExit) {
+            Write-Event 'WAIT' $appOpenMessage
+            return $false
+        }
+        Wait-AppWindowsClosed $AppExe
+        if (Wait-InstalledAppExit $AppExe 2) { return $true }
+        return (Confirm-BackgroundAppExit $AppExe)
+    }
+
+    Write-Event 'APP' 'Requesting a normal exit from Antigravity.'
+    $exitTimeout = if (Request-InstalledAppExit $AppExe) { 20 } else { 2 }
+    if (Wait-InstalledAppExit $AppExe $exitTimeout) { return $true }
+    if (-not $ForceRestartExisting) {
+        Write-Event 'WAIT' 'Antigravity is still running. Exit it from the app menu. For a stuck process, use -ForceRestartExisting.'
+        return $false
+    }
+
+    Write-Event 'WARN' 'Forcing the remaining Antigravity processes from this installation to exit.'
+    try { Stop-InstalledAppProcess $AppExe }
+    catch {
+        Write-Event 'ERROR' $_.Exception.GetBaseException().Message
+        return $false
+    }
+    return (Wait-InstalledAppExit $AppExe 5)
 }
 
 try {
@@ -57,17 +127,31 @@ try {
     $logPath = Join-Path $LogDirectory 'antigravity-proxy.log'
     $outagePath = Join-Path $LogDirectory 'outages.jsonl'
     try { $lock = [IO.File]::Open((Join-Path $LogDirectory '.proxy.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-    catch { throw "Cannot lock $LogDirectory. Check for another proxy launcher using this log directory." }
+    catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [IO.IOException] -and ($cause.HResult -band 0xFFFF) -in 32,33) {
+            Write-Host '[WAIT] The proxy launcher is already running for this log directory.' -ForegroundColor Yellow
+            exit 1
+        }
+        throw
+    }
     Add-BoundedRecord $logPath '' $config.LogMaxBytes -TrimOnly
     Add-BoundedRecord $outagePath '' $config.OutageLogMaxBytes -TrimOnly
+    if (-not $MonitorOnly) {
+        Assert-AppInstallation $config.AppExe
+        if (-not $restartRequested) {
+            if (-not $canConfirmExit -and (Get-InstalledAppProcess $config.AppExe)) {
+                Write-Event 'WAIT' $appOpenMessage
+                exit 1
+            }
+            if ($canConfirmExit) { Wait-AppWindowsClosed $config.AppExe }
+        }
+    }
     if (-not ('AntigravityProxyRelay' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'ProxyRelay.cs') }
     $relay = New-Object AntigravityProxyRelay -ArgumentList @([int]$config.ListenPort, $config.UpstreamAddress, $config.UpstreamPort)
     Write-Event 'START' "$($config.RelayUrl) -> $($config.UpstreamUrl)"
 
     if (-not $MonitorOnly) {
-        Assert-AppInstallation $config.AppExe
-        $existing = Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $config.AppExe }
-        if ($existing) { throw 'Antigravity is already running. Exit it normally before launching through this script.' }
         try { & $firewallScript -Mode Check @guard }
         catch {
             if ($NoElevation) { throw }
@@ -93,13 +177,38 @@ try {
     $connections = 0
     $healthy = $false
     $recoveries = 0
+    $nextWindowCheck = 0.0
+    $windowSeen = $false
+    $closedSince = $null
+    $backgroundPrompted = $false
 
-    while ($null -eq $app -or -not $app.HasExited) {
+    while ($true) {
         if ($relay.Completion.IsCompleted) {
             $relay.Completion.GetAwaiter().GetResult()
             throw 'The loopback relay stopped unexpectedly.'
         }
         $elapsed = $clock.Elapsed.TotalSeconds
+        if ($app -and $elapsed -ge $nextWindowCheck) {
+            $nextWindowCheck = $elapsed + 1
+            $remaining = @(Get-InstalledAppProcess $config.AppExe)
+            if ($app.HasExited -and (-not $remaining.Count -or -not $canConfirmExit)) { break }
+
+            if ($canConfirmExit -and (Test-InstalledAppWindow $remaining)) {
+                $windowSeen = $true
+                $closedSince = $null
+                $backgroundPrompted = $false
+            } elseif ($canConfirmExit -and ($windowSeen -or $app.HasExited)) {
+                if ($null -eq $closedSince) { $closedSince = $elapsed }
+                if (-not $backgroundPrompted -and $elapsed - $closedSince -ge 2) {
+                    $backgroundPrompted = $true
+                    if (Confirm-BackgroundAppExit $config.AppExe) {
+                        if ($app.HasExited) { break }
+                    } else {
+                        Write-Event 'WAIT' 'Antigravity processes are still running. The proxy will stay on.'
+                    }
+                }
+            }
+        }
         if ($elapsed -ge $nextProbeAt) {
             $attempts++
             $failure = Test-Upstream $probe $config
@@ -148,6 +257,10 @@ try {
                     $outage = $null
                 }
                 if (-not $MonitorOnly -and $null -eq $app) {
+                    if (-not (Prepare-AppLaunch $config.AppExe)) {
+                        Write-Event 'WAIT' 'Antigravity is still running. A new instance was not started.'
+                        exit 1
+                    }
                     $app = Start-ProxiedApp $config
                     Write-Event 'APP' "Antigravity started (PID $($app.Id))."
                 }
@@ -163,7 +276,7 @@ try {
         }
         Start-Sleep -Milliseconds 400
     }
-    Write-Event 'APP' "Antigravity exited (code $($app.ExitCode))."
+    if ($app.HasExited) { Write-Event 'APP' "Antigravity exited (code $($app.ExitCode))." }
 } catch {
     if ($lock) { Write-Event 'ERROR' $_.Exception.GetBaseException().Message }
     throw
@@ -174,7 +287,7 @@ try {
     if ($lock) {
         try {
             if ($outage) { Write-Event 'STOP' "Stopped during outage $($outage.id) after $($outage.reconnectAttempts) reconnect attempts." }
-            else { Write-Event 'STOP' 'Local relay stopped.' }
+            elseif ($relay) { Write-Event 'STOP' 'Local relay stopped.' }
         } finally { $lock.Dispose() }
     }
 }
