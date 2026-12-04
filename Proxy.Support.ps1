@@ -174,6 +174,13 @@ function Add-BoundedRecord([string]$Path, [string]$Record, [long]$Limit, [switch
     }
 }
 
+function Format-Bytes([long]$Value) {
+    if ($Value -ge 1GB) { return ('{0:N2} GiB' -f ($Value / 1GB)) }
+    if ($Value -ge 1MB) { return ('{0:N2} MiB' -f ($Value / 1MB)) }
+    if ($Value -ge 1KB) { return ('{0:N1} KiB' -f ($Value / 1KB)) }
+    return ('{0:N0} B' -f $Value)
+}
+
 function New-ProxyProbe($Config) {
     Add-Type -AssemblyName System.Net.Http
     $handler = [Net.Http.HttpClientHandler]::new()

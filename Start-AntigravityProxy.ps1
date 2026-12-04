@@ -269,9 +269,9 @@ try {
         if ($elapsed -ge $nextStatsAt) {
             $session = if ($healthy) { $elapsed - $connectedAt } else { 0.0 }
             $nextStatsAt = $elapsed + $config.StatisticsIntervalSeconds
-            Write-Event 'STATS' ('online={0}, healthy-sessions={1}, recovered={2}, probes={3}, accepted={4}, active={5}, relay-errors={6}, upload={7} B, download={8} B, session={9}, total-online={10}' -f
+            Write-Event 'STATS' ('online={0}, healthy-sessions={1}, recovered={2}, probes={3}, accepted={4}, active={5}, relay-errors={6}, upload={7}, download={8}, session={9}, total-online={10}' -f
                 $healthy,$connections,$recoveries,$attempts,$relay.Accepted,$relay.Active,$relay.Failed,
-                $relay.Uploaded,$relay.Downloaded,([TimeSpan]::FromSeconds([Math]::Floor($session))),
+                (Format-Bytes $relay.Uploaded),(Format-Bytes $relay.Downloaded),([TimeSpan]::FromSeconds([Math]::Floor($session))),
                 ([TimeSpan]::FromSeconds([Math]::Floor($onlineSeconds + $session))))
         }
         Start-Sleep -Milliseconds 400

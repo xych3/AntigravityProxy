@@ -59,7 +59,8 @@ try {
         -RedirectStandardOutput (Join-Path $testPath 'stdout.log') -RedirectStandardError (Join-Path $testPath 'stderr.log')
     Wait-Log '\[CONNECTED\]'
     if ((Invoke-TestRelay) -ne $config.ExpectedHttpStatus) { throw 'Initial request through relay failed.' }
-    Wait-Log 'accepted=[1-9].*upload=[1-9][0-9]* B, download=[1-9][0-9]* B'
+    $amount = '[1-9][0-9.,\p{Zs}]* (?:B|KiB|MiB|GiB)'
+    Wait-Log "accepted=[1-9].*upload=$amount, download=$amount, session="
 
     $fakeUpstream.Dispose()
     $fakeUpstream = $null

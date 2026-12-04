@@ -51,6 +51,18 @@ foreach ($case in @(
     if (-not $rejected) { throw "Invalid configuration accepted: $($case.Keys)." }
 }
 
+$decimalSeparator = [Globalization.CultureInfo]::CurrentCulture.NumberFormat.NumberDecimalSeparator
+foreach ($case in @(
+    @{ Bytes = 0; Expected = '0 B' }
+    @{ Bytes = 1023; Expected = ('{0:N0} B' -f 1023) }
+    @{ Bytes = 1KB; Expected = "1${decimalSeparator}0 KiB" }
+    @{ Bytes = 1536; Expected = "1${decimalSeparator}5 KiB" }
+    @{ Bytes = 1MB; Expected = "1${decimalSeparator}00 MiB" }
+    @{ Bytes = 1GB; Expected = "1${decimalSeparator}00 GiB" }
+)) {
+    if ((Format-Bytes $case.Bytes) -ne $case.Expected) { throw "Unexpected traffic display for $($case.Bytes) bytes." }
+}
+
 $log = Join-Path $testPath 'bounded.log'
 $unicode = [string][char]0x4e2d + [char]0x6587
 foreach ($i in 1..100) { Add-BoundedRecord $log ("{0:D3} {1}" -f $i, ($unicode * 40)) 4096 }
@@ -99,4 +111,4 @@ if ([regex]::Matches($output.ToString(), 'WSL is not installed').Count -ne 1 -or
     $errors.ToString() -notmatch 'Access is denied' -or
     $errors.ToString() -notmatch 'TLS certificate error') { throw 'Application output filter verification failed.' }
 
-Write-Host 'PASS: PowerShell syntax, C# compilation, config validation, UTF-8 bounded logs, and application output.'
+Write-Host 'PASS: PowerShell syntax, C# compilation, config validation, traffic units, UTF-8 bounded logs, and application output.'
